@@ -13,13 +13,29 @@ const PORT = Number(process.env.PORT || 3000);
 const DATABASE_URL = process.env.DATABASE_URL;
 const ADMIN_TOKEN = process.env.ADMIN_TOKEN;
 const DEVICE_TOKEN = process.env.DEVICE_TOKEN;
+const OTA_PUBLIC_KEY_DER_BASE64 =
+  process.env.OTA_PUBLIC_KEY_DER_BASE64;
 const FIRMWARE_DIR = process.env.FIRMWARE_DIR || "/data/firmware";
 const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || "";
 const TELEGRAM_CHAT_ID = process.env.TELEGRAM_CHAT_ID || "";
 const MAX_FIRMWARE_BYTES = Number(process.env.MAX_FIRMWARE_BYTES || 900000);
 
-if (!DATABASE_URL || !ADMIN_TOKEN || !DEVICE_TOKEN) {
-  throw new Error("DATABASE_URL, ADMIN_TOKEN, and DEVICE_TOKEN must be configured.");
+if (
+  !DATABASE_URL ||
+  !ADMIN_TOKEN ||
+  !DEVICE_TOKEN ||
+  !OTA_PUBLIC_KEY_DER_BASE64
+) {
+  throw new Error("Required environment variables are missing.");
+}
+const OTA_PUBLIC_KEY = crypto.createPublicKey({
+  key: Buffer.from(OTA_PUBLIC_KEY_DER_BASE64, "base64"),
+  format: "der",
+  type: "spki"
+});
+
+if (OTA_PUBLIC_KEY.asymmetricKeyType !== "ed25519") {
+  throw new Error("OTA public key must use Ed25519.");
 }
 fs.mkdirSync(FIRMWARE_DIR, { recursive: true });
 
