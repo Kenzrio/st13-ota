@@ -37,10 +37,58 @@ function adminOnly(req, res, next) {
   if (!safeEqual(req.get("x-admin-token"), ADMIN_TOKEN)) return res.status(401).json({ error: "unauthorized" });
   next();
 }
-function deviceOnly(req, res, next) {
-  if (!safeEqual(req.get("x-device-token"), DEVICE_TOKEN)) return res.status(401).json({ error: "unauthorized" });
-  next();
+
+async function deviceOnly(req, res, next) {
+  try {
+    const deviceId = req.params.deviceId;
+    const token = req.get("x-device-token");
+
+    if (!deviceId || !token) {
+      return res.status(401).json({ error: "unauthorized" });
+    }
+
+    // Hash token yang dikirim perangkat
+    const presentedHash = crypto
+      .createHash("sha256")
+      .update(token, "utf8")
+      .digest();
+
+    // Ambil hash token perangkat yang aktif
+    const result = await pool.query(
+      `SELECT token_hash
+       FROM devices
+       WHERE device_id = $1
+       AND status = 'ACTIVE'`,
+      [deviceId]
+    );
+
+    if (!result.rowCount) {
+      return res.status(401).json({ error: "unauthorized" });
+    }
+
+    const storedHashHex = String(result.rows[0].token_hash)
+      .trim()
+      .toLowerCase();
+
+    if (!/^[a-f0-9]{64}$/.test(storedHashHex)) {
+      return res.status(401).json({ error: "unauthorized" });
+    }
+
+    const storedHash = Buffer.from(storedHashHex, "hex");
+
+    if (!crypto.timingSafeEqual(presentedHash, storedHash)) {
+      return res.status(401).json({ error: "unauthorized" });
+    }
+
+    req.device = { deviceId };
+    next();
+
+  } catch (error) {
+    console.error("Device authentication error:", error);
+    return res.status(500).json({ error: "authentication_failed" });
+  }
 }
+
 async function notifyTelegram(message) {
   if (!TELEGRAM_BOT_TOKEN || !TELEGRAM_CHAT_ID) return;
   try {
