@@ -124,40 +124,134 @@ async function audit(actor, action, detail = {}) {
   );
 }
 
+
 const storage = multer.diskStorage({
   destination: (_req, _file, cb) => cb(null, FIRMWARE_DIR),
-  filename: (_req, _file, cb) => cb(null, `${crypto.randomUUID()}.bin.signed`)
+  filename: (_req, file, cb) => {
+    const ext = file.fieldname === "firmware" ? ".bin" : ".sig";
+    cb(null, `${crypto.randomUUID()}${ext}`);
+  }
 });
+
 const upload = multer({
   storage,
-  limits: { fileSize: MAX_FIRMWARE_BYTES, files: 1 },
+  limits: {
+    fileSize: MAX_FIRMWARE_BYTES,
+    files: 2,
+    fields: 3
+  },
   fileFilter: (_req, file, cb) => {
-    if (file.originalname.endsWith(".bin.signed") || file.originalname.endsWith(".signed")) cb(null, true);
-    else cb(new Error("Upload must be a signed firmware file (.bin.signed)."));
+    if (file.fieldname === "firmware" &&
+        file.originalname.toLowerCase().endsWith(".bin")) {
+      return cb(null, true);
+    }
+
+    if (file.fieldname === "signature" &&
+        file.originalname.toLowerCase().endsWith(".sig")) {
+      return cb(null, true);
+    }
+
+    cb(new Error("Upload requires firmware .bin and signature .sig"));
   }
 });
 
 app.get("/health", (_req, res) => res.json({ ok: true, service: "st13-ota-server" }));
 
 // Admin: upload a signed release. Upload does NOT make it available to devices.
-app.post("/api/admin/releases", adminOnly, upload.single("firmware"), async (req, res) => {
-  try {
-    const { device_id, version, notes = "" } = req.body;
-    if (!req.file || !device_id || !version) return res.status(400).json({ error: "device_id, version, and firmware are required" });
 
-    const hash = crypto.createHash("sha256").update(fs.readFileSync(req.file.path)).digest("hex");
-    const result = await pool.query(
-      `INSERT INTO releases(device_id, version, notes, file_name, sha256, bytes, status)
-       VALUES($1,$2,$3,$4,$5,$6,'PENDING') RETURNING id, device_id, version, sha256, bytes, status`,
-      [device_id, version, notes, path.basename(req.file.path), hash, req.file.size]
-    );
-    await audit("admin", "RELEASE_UPLOADED", result.rows[0]);
-    res.status(201).json(result.rows[0]);
-  } catch (e) {
-    console.error(e);
-    res.status(500).json({ error: "release_upload_failed" });
+app.post(
+  "/api/admin/releases",
+  adminOnly,
+  upload.fields([
+    { name: "firmware", maxCount: 1 },
+    { name: "signature", maxCount: 1 }
+  ]),
+  async (req, res) => {
+    const firmware = req.files?.firmware?.[0];
+    const signature = req.files?.signature?.[0];
+
+    const cleanup = () => {
+      for (const file of [firmware, signature]) {
+        if (file?.path) {
+          try {
+            fs.unlinkSync(file.path);
+          } catch (e) {
+            console.error("Temporary file cleanup failed:", e.message);
+          }
+        }
+      }
+    };
+
+    try {
+      const { device_id, version, notes = "" } = req.body || {};
+
+      if (!firmware || !signature || !device_id || !version) {
+        cleanup();
+        return res.status(400).json({
+          error: "device_id, version, firmware and signature are required"
+        });
+      }
+
+      if (signature.size !== 64) {
+        cleanup();
+        return res.status(400).json({
+          error: "invalid_signature_size"
+        });
+      }
+
+      const firmwareBuffer = fs.readFileSync(firmware.path);
+      const signatureBuffer = fs.readFileSync(signature.path);
+
+      // Verify Ed25519 signature over the exact firmware bytes.
+      const valid = crypto.verify(
+        null,
+        firmwareBuffer,
+        OTA_PUBLIC_KEY,
+        signatureBuffer
+      );
+
+      if (!valid) {
+        cleanup();
+        return res.status(422).json({
+          error: "firmware_signature_invalid"
+        });
+      }
+
+      const hash = crypto
+        .createHash("sha256")
+        .update(firmwareBuffer)
+        .digest("hex");
+
+      const result = await pool.query(
+        `INSERT INTO releases
+          (device_id, version, notes, file_name,
+           signature_file_name, sha256, bytes, status)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,'PENDING')
+         RETURNING id, device_id, version, sha256, bytes, status`,
+        [
+          device_id,
+          version,
+          notes,
+          path.basename(firmware.path),
+          path.basename(signature.path),
+          hash,
+          firmware.size
+        ]
+      );
+
+      await audit("admin", "RELEASE_UPLOADED", result.rows[0]);
+
+      return res.status(201).json(result.rows[0]);
+
+    } catch (e) {
+      console.error("Firmware upload failed:", e);
+      cleanup();
+      return res.status(500).json({
+        error: "release_upload_failed"
+      });
+    }
   }
-});
+);
 
 // Admin: approve or reject a pending release.
 app.post("/api/admin/releases/:id/decision", adminOnly, async (req, res) => {
