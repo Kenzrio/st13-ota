@@ -280,43 +280,193 @@ app.get("/api/admin/releases", adminOnly, async (_req, res) => {
 });
 
 // Device: check approved firmware. Approval alone is not an instruction to install.
-app.get("/api/device/:deviceId/manifest", deviceOnly, async (req, res) => {
-  const result = await pool.query(
-    `SELECT id, device_id, version, notes, sha256, bytes
-     FROM releases WHERE device_id=$1 AND status='APPROVED'
-     ORDER BY created_at DESC LIMIT 1`,
-    [req.params.deviceId]
-  );
-  if (!result.rowCount) return res.json({ update_available: false, device_id: req.params.deviceId });
 
-  const r = result.rows[0];
-  res.json({
-    update_available: true,
-    approval_status: "APPROVED",
-    install_requires_local_maintenance_interlock: true,
-    release_id: r.id,
-    device_id: r.device_id,
-    version: r.version,
-    sha256: r.sha256,
-    bytes: r.bytes,
-    firmware_path: `/api/device/${encodeURIComponent(r.device_id)}/firmware/${r.id}`
-  });
+app.get("/api/device/:deviceId/manifest", deviceOnly, async (req, res) => {
+  try {
+    const result = await pool.query(
+      `SELECT id, device_id, version, notes, sha256, bytes
+       FROM releases
+       WHERE device_id=$1 AND status='APPROVED'
+       ORDER BY created_at DESC
+       LIMIT 1`,
+      [req.params.deviceId]
+    );
+
+    if (!result.rowCount) {
+      return res.json({
+        update_available: false,
+        device_id: req.params.deviceId
+      });
+    }
+
+    const r = result.rows[0];
+
+    return res.json({
+      update_available: true,
+      approval_status: "APPROVED",
+      install_requires_local_maintenance_interlock: true,
+      device_id: r.device_id,
+      release_id: r.id,
+      version: r.version,
+      sha256: r.sha256,
+      bytes: Number(r.bytes),
+      firmware_path:
+        `/api/device/${encodeURIComponent(r.device_id)}/firmware/${r.id}`,
+      signature_path:
+        `/api/device/${encodeURIComponent(r.device_id)}/signature/${r.id}`
+    });
+
+  } catch (e) {
+    console.error("Manifest error:", e);
+    return res.status(500).json({ error: "manifest_failed" });
+  }
 });
 
-// Device: download only an approved signed release. Device must verify signature locally.
-app.get("/api/device/:deviceId/firmware/:releaseId", deviceOnly, async (req, res) => {
-  const result = await pool.query(
-    `SELECT file_name, version FROM releases
-     WHERE id=$1 AND device_id=$2 AND status='APPROVED'`,
-    [req.params.releaseId, req.params.deviceId]
-  );
-  if (!result.rowCount) return res.status(404).json({ error: "approved_release_not_found" });
 
-  const filePath = path.join(FIRMWARE_DIR, path.basename(result.rows[0].file_name));
-  if (!fs.existsSync(filePath)) return res.status(404).json({ error: "firmware_file_missing" });
-  res.setHeader("Content-Type", "application/octet-stream");
-  res.setHeader("Content-Disposition", `attachment; filename="ST13-${result.rows[0].version}.bin.signed"`);
-  fs.createReadStream(filePath).pipe(res);
+// Device: download only an approved signed release. Device must verify signature locally.
+
+app.get("/api/device/:deviceId/firmware/:releaseId", deviceOnly, async (req, res) => {
+  try {
+    const result = await pool.query(
+      `SELECT file_name, version
+       FROM releases
+       WHERE id=$1 AND device_id=$2 AND status='APPROVED'`,
+      [req.params.releaseId, req.params.deviceId]
+    );
+
+    if (!result.rowCount) {
+      return res.status(404).json({
+        error: "approved_release_not_found"
+      });
+    }
+
+    const filePath = path.join(
+      FIRMWARE_DIR,
+      path.basename(result.rows[0].file_name)
+    );
+
+    if (!fs.existsSync(filePath)) {
+      return res.status(404).json({
+        error: "firmware_file_missing"
+      });
+    }
+
+    res.setHeader("Content-Type", "application/octet-stream");
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename="ST13-${result.rows[0].version}.bin"`
+    );
+
+    return res.sendFile(filePath);
+
+  } catch (e) {
+    console.error("Firmware download error:", e);
+    return res.status(500).json({
+      error: "firmware_download_failed"
+    });
+  }
+});
+
+
+app.get("/api/device/:deviceId/signature/:releaseId", deviceOnly, async (req, res) => {
+  try {
+    const result = await pool.query(
+      `SELECT signature_file_name
+       FROM releases
+       WHERE id=$1 AND device_id=$2 AND status='APPROVED'`,
+      [req.params.releaseId, req.params.deviceId]
+    );
+
+    if (!result.rowCount) {
+      return res.status(404).json({
+        error: "approved_release_not_found"
+      });
+    }
+
+    const filePath = path.join(
+      FIRMWARE_DIR,
+      path.basename(result.rows[0].signature_file_name)
+    );
+
+    if (!fs.existsSync(filePath)) {
+      return res.status(404).json({
+        error: "signature_file_missing"
+      });
+    }
+
+    const stat = fs.statSync(filePath);
+
+    if (stat.size !== 64) {
+      return res.status(500).json({
+        error: "signature_file_invalid_size"
+      });
+    }
+
+    res.setHeader("Content-Type", "application/octet-stream");
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename="ST13-${req.params.releaseId}.sig"`
+    );
+
+    return res.sendFile(filePath);
+
+  } catch (e) {
+    console.error("Signature download error:", e);
+    return res.status(500).json({
+      error: "signature_download_failed"
+    });
+  }
+});
+
+
+app.get("/api/device/:deviceId/signature/:releaseId", deviceOnly, async (req, res) => {
+  try {
+    const result = await pool.query(
+      `SELECT signature_file_name
+       FROM releases
+       WHERE id=$1 AND device_id=$2 AND status='APPROVED'`,
+      [req.params.releaseId, req.params.deviceId]
+    );
+
+    if (!result.rowCount) {
+      return res.status(404).json({
+        error: "approved_release_not_found"
+      });
+    }
+
+    const filePath = path.join(
+      FIRMWARE_DIR,
+      path.basename(result.rows[0].signature_file_name)
+    );
+
+    if (!fs.existsSync(filePath)) {
+      return res.status(404).json({
+        error: "signature_file_missing"
+      });
+    }
+
+    const stat = fs.statSync(filePath);
+
+    if (stat.size !== 64) {
+      return res.status(500).json({
+        error: "signature_file_invalid_size"
+      });
+    }
+
+    res.setHeader("Content-Type", "application/octet-stream");
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename="ST13-${req.params.releaseId}.sig"`
+    );
+
+    return res.sendFile(filePath);
+
+  } catch (e) {
+    console.error("Signature download error:", e);
+    return res.status(500).json({
+      error: "signature_download_failed"
+    });
+  }
 });
 
 app.post("/api/device/:deviceId/report", deviceOnly, async (req, res) => {
